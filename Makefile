@@ -6,12 +6,15 @@ NAME := $(notdir $(MODULE))
 CURRENT_MODULE := $(shell sed -n 's/^module //p' go.mod)
 RENAME_DOCS := $(shell find . -type f \( -name '*.go' -o -name '*.md' \) -not -path './.git/*' -not -path './TaskDev/*')
 
-.PHONY: build release test check cover consumer-test appliance-test clean rename
+.PHONY: build release test check cover cover-gate consumer-test appliance-test clean rename help
 
-build:
+help: ## Show available targets
+	@awk 'BEGIN {FS = ":.*## "; printf "Targets:\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-18s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+build: ## Build mayamcp binary
 	go build -ldflags "-X main.defaultVersion=$(VERSION)" -o $(BINARY) ./cmd/mayamcp
 
-release:
+release: ## Cross-compile release binaries into dist/
 	@mkdir -p dist
 	@for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do \
 		goos=$${target%/*}; goarch=$${target#*/}; \
@@ -22,14 +25,23 @@ release:
 	done
 	@ls -lh dist
 
-test:
+test: ## Run all tests
 	go test -count=1 ./...
 
-cover:
+cover: ## Run tests with coverage summary
 	go test -count=1 -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out | tail -1
 
-check:
+COVERAGE_MIN ?= 86
+
+cover-gate: ## Fail if total coverage < COVERAGE_MIN (%)
+	go test -count=1 -coverprofile=coverage.out ./...
+	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$$3); print $$3}'); \
+	echo "total coverage: $${total}% (minimum $(COVERAGE_MIN)%)"; \
+	awk -v t=$$total -v m=$(COVERAGE_MIN) 'BEGIN { exit (t >= m ? 0 : 1) }' \
+		|| (echo "coverage below $(COVERAGE_MIN)%" && exit 1)
+
+check: ## Format, vet, staticcheck, race tests
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "not gofmt-clean:"; echo "$$out"; exit 1; fi
 	go vet ./...
 	@if command -v staticcheck >/dev/null 2>&1; then \
@@ -40,19 +52,19 @@ check:
 	go test -count=1 -race ./...
 
 # Build and test a separate Go module that imports only mayamcp/api.
-consumer-test:
+consumer-test: ## Test external consumer module (api only)
 	cd consumer && GOWORK=off go test -count=1 ./...
 
 # Test the opt-in appliance module (its own go.mod).
-appliance-test:
+appliance-test: ## Test appliance module
 	cd appliance && GOWORK=off go test -count=1 ./...
 
-clean:
+clean: ## Remove build artifacts
 	rm -f $(BINARY) coverage.out
 
 # Instantiate the template under a new Go module path. The binary name and
 # cmd/ directory follow the module basename. Review the diff afterwards.
-rename:
+rename: ## Rename module/binary (MODULE=github.com/acme/x)
 	@test -n "$(MODULE)" || (echo "MODULE is required" && exit 1)
 	@test "$(MODULE)" != "$(CURRENT_MODULE)" || (echo "module path unchanged: $(MODULE)" && exit 1)
 	go mod edit -module "$(MODULE)"

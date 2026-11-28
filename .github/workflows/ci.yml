@@ -23,10 +23,5 @@ jobs:
         run: make consumer-test
       - name: Appliance module tests
         run: make appliance-test
-      - name: Build binary
-        run: make build
-      - name: Cross-compile check
-        run: |
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null ./cmd/mayamcp
-          done
+      - name: Coverage gate
+        run: make cover-gate
