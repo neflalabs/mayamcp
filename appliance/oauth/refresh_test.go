@@ -58,3 +58,24 @@ func TestRefreshTokensAreUnique(t *testing.T) {
 		t.Error("two refresh tokens are identical")
 	}
 }
+
+func TestRotateRefreshPreservesSessionID(t *testing.T) {
+	ctx := context.Background()
+	st := NewMemoryStore()
+	now := func() time.Time { return refreshNow }
+	first, err := IssueRefreshWithSession(ctx, st, "user-1", "tok-1234", now, time.Hour)
+	if err != nil {
+		t.Fatalf("IssueRefreshWithSession: %v", err)
+	}
+	second, err := RotateRefresh(ctx, first, st, func() time.Time { return refreshNow.Add(time.Minute) }, time.Hour)
+	if err != nil {
+		t.Fatalf("RotateRefresh: %v", err)
+	}
+	rec, ok, err := st.LoadRefresh(ctx, second)
+	if err != nil || !ok {
+		t.Fatalf("LoadRefresh: ok=%v err=%v", ok, err)
+	}
+	if rec.SessionID != "tok-1234" {
+		t.Errorf("SessionID = %q, want %q", rec.SessionID, "tok-1234")
+	}
+}

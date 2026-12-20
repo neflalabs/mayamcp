@@ -82,6 +82,19 @@ func TestWellKnownMetadataAndJWKS(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("protected resource metadata code = %d", rec.Code)
+	}
+	var prm map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &prm); err != nil {
+		t.Fatal(err)
+	}
+	if prm["resource"] != testIssuer+"/mcp" {
+		t.Errorf("protected resource = %+v", prm)
+	}
+
+	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/jwks.json", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("jwks code = %d", rec.Code)
@@ -137,5 +150,47 @@ func TestMCPAcceptsBearerRejectsSessionCookie(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized || called != 1 {
 		t.Errorf("bad bearer: code=%d called=%d", rec.Code, called)
+	}
+}
+
+func TestMCPStaticAuthAndClaimsFromContext(t *testing.T) {
+	s, key := testServer(t)
+	s.cfg.StaticAuth = func(r *http.Request) bool {
+		return r.Header.Get("X-API-Key") == "static-secret"
+	}
+	var gotSID string
+	handler := s.MCP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if claims, ok := ClaimsFromContext(r.Context()); ok {
+			gotSID = claims.SessionID
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Static API key bypasses JWT check.
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req.Header.Set("X-API-Key", "static-secret")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("static key code = %d, want 200", rec.Code)
+	}
+
+	// JWT attaches claims (including sid) to context.
+	token, err := key.IssueToken(oauth.TokenClaims{
+		Issuer:    testIssuer,
+		Subject:   "user-1",
+		Audience:  testIssuer + "/mcp",
+		SessionID: "tok-9999",
+		Now:       func() time.Time { return time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotSID != "tok-9999" {
+		t.Errorf("jwt context: code=%d sid=%q", rec.Code, gotSID)
 	}
 }

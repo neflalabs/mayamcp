@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,13 +16,23 @@ import (
 	"github.com/neflalabs/mayamcp/appliance/oauth"
 )
 
+type claimsContextKey struct{}
+
+// ClaimsFromContext returns the verified OAuth JWT claims stored by MCP, if any.
+func ClaimsFromContext(ctx context.Context) (*oauth.TokenClaims, bool) {
+	claims, ok := ctx.Value(claimsContextKey{}).(*oauth.TokenClaims)
+	return claims, ok && claims != nil
+}
+
 // Config assembles the discovery server from already-built primitives.
 type Config struct {
-	Issuer  string
-	Key     *oauth.SigningKey
-	Handler *oauth.Handler
-	Logger  *slog.Logger
-	Now     func() time.Time
+	Issuer       string
+	ResourcePath string
+	Key          *oauth.SigningKey
+	Handler      *oauth.Handler
+	StaticAuth   func(r *http.Request) bool
+	Logger       *slog.Logger
+	Now          func() time.Time
 }
 
 // Server publishes metadata/JWKS and guards an MCP endpoint.
@@ -34,6 +45,9 @@ type Server struct {
 func New(cfg Config) (*Server, error) {
 	if cfg.Issuer == "" || cfg.Key == nil || cfg.Handler == nil {
 		return nil, errors.New("oauth/server: Issuer, Key and Handler are required")
+	}
+	if cfg.ResourcePath == "" {
+		cfg.ResourcePath = "/mcp"
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -48,10 +62,19 @@ func New(cfg Config) (*Server, error) {
 // a caller-owned mux. It never replaces or closes the mux.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.metadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResourceMetadata)
 	mux.HandleFunc("GET /.well-known/jwks.json", s.jwks)
 	mux.HandleFunc("GET /oauth/login", s.cfg.Handler.Login)
 	mux.HandleFunc("GET /oauth/callback", s.cfg.Handler.Callback)
 	mux.HandleFunc("POST /oauth/logout", s.cfg.Handler.Logout)
+}
+
+func (s *Server) protectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"resource":                 s.cfg.Issuer + s.cfg.ResourcePath,
+		"authorization_servers":    []string{s.cfg.Issuer},
+		"bearer_methods_supported": []string{"header"},
+	})
 }
 
 func (s *Server) metadata(w http.ResponseWriter, _ *http.Request) {
@@ -77,17 +100,23 @@ func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
 // accepted against the tool endpoint, so a leaked cookie cannot be replayed.
 func (s *Server) MCP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.StaticAuth != nil && s.cfg.StaticAuth(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") {
 			s.unauthorized(w)
 			return
 		}
 		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-		if _, err := oauth.VerifyToken(token, s.cfg.Key.Public(), s.cfg.Issuer, s.cfg.Now); err != nil {
+		claims, err := oauth.VerifyToken(token, s.cfg.Key.Public(), s.cfg.Issuer, s.cfg.Now)
+		if err != nil {
 			s.unauthorized(w)
 			return
 		}
-		next.ServeHTTP(w, r)
+		ctx := context.WithValue(r.Context(), claimsContextKey{}, claims)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

@@ -40,6 +40,7 @@ type TokenClaims struct {
 	Subject   string `json:"sub"`
 	Audience  string `json:"aud"`
 	Scope     string `json:"scope"`
+	SessionID string `json:"sid,omitempty"`
 	ID        string `json:"jti"`
 	IssuedAt  int64  `json:"iat"`
 	ExpiresAt int64  `json:"exp"`

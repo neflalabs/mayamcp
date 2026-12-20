@@ -16,6 +16,12 @@ const (
 
 // IssueRefresh creates a new refresh-token family for subject.
 func IssueRefresh(ctx context.Context, st Store, subject string, now func() time.Time, ttl time.Duration) (string, error) {
+	return IssueRefreshWithSession(ctx, st, subject, "", now, ttl)
+}
+
+// IssueRefreshWithSession creates a new refresh-token family for subject bound
+// to an optional session identifier (preserved across rotations).
+func IssueRefreshWithSession(ctx context.Context, st Store, subject, sessionID string, now func() time.Time, ttl time.Duration) (string, error) {
 	family, err := randomToken(familyBytes)
 	if err != nil {
 		return "", err
@@ -24,7 +30,7 @@ func IssueRefresh(ctx context.Context, st Store, subject string, now func() time
 	if err != nil {
 		return "", err
 	}
-	rec := RefreshRecord{Family: family, Subject: subject, ExpiresAt: clock(now)().Add(ttl)}
+	rec := RefreshRecord{Family: family, Subject: subject, SessionID: sessionID, ExpiresAt: clock(now)().Add(ttl)}
 	if err := st.SaveRefresh(ctx, token, rec, ttl); err != nil {
 		return "", err
 	}
@@ -69,6 +75,7 @@ func RotateRefresh(ctx context.Context, current string, st Store, now func() tim
 	nextRec := RefreshRecord{
 		Family:    consumed.Family,
 		Subject:   consumed.Subject,
+		SessionID: consumed.SessionID,
 		ExpiresAt: currentTime.Add(ttl),
 	}
 	if err := st.SaveRefresh(ctx, next, nextRec, ttl); err != nil {

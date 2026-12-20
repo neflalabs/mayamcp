@@ -46,7 +46,7 @@ func TestIssueAndVerifyToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims := TokenClaims{Issuer: "https://mcp.example", Subject: "user-1", Audience: "https://mcp.example", Scope: "tools:read", Now: func() time.Time { return testNow }}
+	claims := TokenClaims{Issuer: "https://mcp.example", Subject: "user-1", Audience: "https://mcp.example", Scope: "tools:read", SessionID: "tok-abcd", Now: func() time.Time { return testNow }}
 	token, err := key.IssueToken(claims)
 	if err != nil {
 		t.Fatalf("IssueToken: %v", err)
@@ -58,7 +58,7 @@ func TestIssueAndVerifyToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyToken: %v", err)
 	}
-	if got.Subject != "user-1" || got.Scope != "tools:read" || got.ID == "" {
+	if got.Subject != "user-1" || got.Scope != "tools:read" || got.SessionID != "tok-abcd" || got.ID == "" {
 		t.Errorf("claims = %+v", got)
 	}
 }

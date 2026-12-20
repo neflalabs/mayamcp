@@ -11,6 +11,7 @@ import (
 type RefreshRecord struct {
 	Family    string
 	Subject   string
+	SessionID string
 	ExpiresAt time.Time
 }
 
