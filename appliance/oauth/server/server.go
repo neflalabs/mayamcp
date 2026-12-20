@@ -27,12 +27,20 @@ func ClaimsFromContext(ctx context.Context) (*oauth.TokenClaims, bool) {
 // Config assembles the discovery server from already-built primitives.
 type Config struct {
 	Issuer       string
+	IssuerFunc   func(r *http.Request) string
 	ResourcePath string
-	Key          *oauth.SigningKey
-	Handler      *oauth.Handler
-	StaticAuth   func(r *http.Request) bool
-	Logger       *slog.Logger
-	Now          func() time.Time
+	JWKSPath     string
+
+	// Optional RFC 8414 / RFC 9728 metadata fields.
+	RegistrationPath                  string
+	ScopesSupported                   []string
+	TokenEndpointAuthMethodsSupported []string
+
+	Key        *oauth.SigningKey
+	Handler    *oauth.Handler
+	StaticAuth func(r *http.Request) bool
+	Logger     *slog.Logger
+	Now        func() time.Time
 }
 
 // Server publishes metadata/JWKS and guards an MCP endpoint.
@@ -43,11 +51,14 @@ type Server struct {
 // New validates the glue configuration. A Handler is required so that the
 // discovery document never advertises endpoints the application did not wire.
 func New(cfg Config) (*Server, error) {
-	if cfg.Issuer == "" || cfg.Key == nil || cfg.Handler == nil {
-		return nil, errors.New("oauth/server: Issuer, Key and Handler are required")
+	if (cfg.Issuer == "" && cfg.IssuerFunc == nil) || cfg.Key == nil || cfg.Handler == nil {
+		return nil, errors.New("oauth/server: Issuer (or IssuerFunc), Key and Handler are required")
 	}
 	if cfg.ResourcePath == "" {
 		cfg.ResourcePath = "/mcp"
+	}
+	if cfg.JWKSPath == "" {
+		cfg.JWKSPath = "/.well-known/jwks.json"
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -58,36 +69,61 @@ func New(cfg Config) (*Server, error) {
 	return &Server{cfg: cfg}, nil
 }
 
+func (s *Server) issuer(r *http.Request) string {
+	if s.cfg.IssuerFunc != nil {
+		if iss := strings.TrimRight(s.cfg.IssuerFunc(r), "/"); iss != "" {
+			return iss
+		}
+	}
+	return strings.TrimRight(s.cfg.Issuer, "/")
+}
+
 // RegisterRoutes adds discovery, JWKS, and login/callback/logout endpoints to
 // a caller-owned mux. It never replaces or closes the mux.
 func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.metadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResourceMetadata)
-	mux.HandleFunc("GET /.well-known/jwks.json", s.jwks)
+	mux.HandleFunc("GET "+s.cfg.JWKSPath, s.jwks)
 	mux.HandleFunc("GET /oauth/login", s.cfg.Handler.Login)
 	mux.HandleFunc("GET /oauth/callback", s.cfg.Handler.Callback)
 	mux.HandleFunc("POST /oauth/logout", s.cfg.Handler.Logout)
 }
 
-func (s *Server) protectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"resource":                 s.cfg.Issuer + s.cfg.ResourcePath,
-		"authorization_servers":    []string{s.cfg.Issuer},
+func (s *Server) protectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
+	issuer := s.issuer(r)
+	body := map[string]any{
+		"resource":                 issuer + s.cfg.ResourcePath,
+		"authorization_servers":    []string{issuer},
 		"bearer_methods_supported": []string{"header"},
-	})
+	}
+	if len(s.cfg.ScopesSupported) > 0 {
+		body["scopes_supported"] = s.cfg.ScopesSupported
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
-func (s *Server) metadata(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"issuer":                           s.cfg.Issuer,
-		"authorization_endpoint":           s.cfg.Issuer + "/oauth/authorize",
-		"token_endpoint":                   s.cfg.Issuer + "/oauth/token",
-		"jwks_uri":                         s.cfg.Issuer + "/.well-known/jwks.json",
+func (s *Server) metadata(w http.ResponseWriter, r *http.Request) {
+	issuer := s.issuer(r)
+	body := map[string]any{
+		"issuer":                           issuer,
+		"authorization_endpoint":           issuer + "/oauth/authorize",
+		"token_endpoint":                   issuer + "/oauth/token",
+		"jwks_uri":                         issuer + s.cfg.JWKSPath,
 		"response_types_supported":         []string{"code"},
 		"code_challenge_methods_supported": []string{"S256"},
 		"grant_types_supported":            []string{"authorization_code", "refresh_token"},
 		"authorization_response_iss_parameter_supported": true,
-	})
+	}
+	if s.cfg.RegistrationPath != "" {
+		body["registration_endpoint"] = issuer + s.cfg.RegistrationPath
+	}
+	if len(s.cfg.ScopesSupported) > 0 {
+		body["scopes_supported"] = s.cfg.ScopesSupported
+	}
+	if len(s.cfg.TokenEndpointAuthMethodsSupported) > 0 {
+		body["token_endpoint_auth_methods_supported"] = s.cfg.TokenEndpointAuthMethodsSupported
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) jwks(w http.ResponseWriter, _ *http.Request) {
@@ -110,7 +146,7 @@ func (s *Server) MCP(next http.Handler) http.Handler {
 			return
 		}
 		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
-		claims, err := oauth.VerifyToken(token, s.cfg.Key.Public(), s.cfg.Issuer, s.cfg.Now)
+		claims, err := oauth.VerifyToken(token, s.cfg.Key.Public(), s.issuer(r), s.cfg.Now)
 		if err != nil {
 			s.unauthorized(w)
 			return

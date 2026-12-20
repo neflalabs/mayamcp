@@ -11,7 +11,7 @@ want tools over stdio, you never see this module.
 ## Install
 
 ```sh
-go get github.com/neflalabs/mayamcp/appliance/oauth@appliance/v0.1.0
+go get github.com/neflalabs/mayamcp/appliance/oauth@appliance/v0.2.0
 ```
 
 The `appliance/v0.x.y` tag versions this module independently from the core
@@ -69,6 +69,36 @@ mux.Handle("/mcp", srv.MCP(mcpHandler))
 The MCP guard accepts **Bearer tokens only**. A browser session cookie is
 never accepted against `/mcp`, so a leaked cookie cannot be replayed as a
 machine credential.
+
+Optional fields on `server.Config` let multi-host or DCR-enabled servers plug
+in without forking discovery:
+
+- `IssuerFunc`: resolve the issuer dynamically per request (falls back to `Issuer`).
+- `JWKSPath`: override the JWKS route (default `/.well-known/jwks.json`).
+- `RegistrationPath`: advertise `registration_endpoint` in RFC 8414 metadata.
+- `ScopesSupported`: advertise `scopes_supported` in RFC 8414 and RFC 9728 metadata.
+- `TokenEndpointAuthMethodsSupported`: advertise `token_endpoint_auth_methods_supported`.
+
+`oauth.NewMemoryStore()` provides a concurrency-safe in-memory `Store` for
+tests and single-process deployments. Applications that need durable refresh
+tokens implement `oauth.Store` against their own database or JSON file.
+
+## Integration boundary (Source of Truth)
+
+| Layer | Owned by `MayaMCP` | Owned by consuming app |
+|---|---|---|
+| Core & logging | `api.NewCore`, `NewLogger`, `ResolveIdentity`, `ActivityLine`, `SanitizeTarget` | Tool implementations, prompts, business logic |
+| OAuth primitives | `SigningKey`, `IssueToken`/`VerifyToken` (ES256, `at+jwt`, `sid`), `PKCE`, `State`, `Cookie`, `Refresh` rotation, `MemoryStore`, `GuardHost` | Persistent token/state storage (`oauth.json`, DB), DCR policy, consent UI |
+| Discovery & guard | `oauth/server`: RFC 8414, RFC 9728, JWKS, Bearer-only `MCP` middleware, `ClaimsFromContext` | Static API-key auth callback (`StaticAuth`), per-client session revocation |
+
+## Versioning with consumers
+
+When a consumer uses a local `go.work` file alongside `MayaMCP`, API changes
+show up immediately in local tests but will fail consumer CI until tagged:
+
+1. Run `make appliance-test` and `make check` in `MayaMCP`.
+2. Tag `v0.x.y` (core) and/or `appliance/v0.x.y` (appliance) and push tags.
+3. Bump `go.mod` and run `go mod tidy` in the consuming repo before pushing.
 
 ## What is deliberately NOT here
 

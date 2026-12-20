@@ -194,3 +194,117 @@ func TestMCPStaticAuthAndClaimsFromContext(t *testing.T) {
 		t.Errorf("jwt context: code=%d sid=%q", rec.Code, gotSID)
 	}
 }
+
+func TestDynamicIssuerAndOptionalMetadata(t *testing.T) {
+	key, err := oauth.GenerateSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := oauth.New(oauth.Config{
+		ClientID:    "client-1",
+		AuthURL:     "https://provider.example/authorize",
+		RedirectURL: testIssuer + "/oauth/callback",
+		Cookie: oauth.CookieOptions{
+			Name: "app_session",
+			Key:  bytes.Repeat([]byte("k"), 32),
+		},
+	}, testVerifier{}, oauth.NewMemoryStore(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixedNow := func() time.Time { return time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC) }
+	s, err := New(Config{
+		IssuerFunc: func(r *http.Request) string {
+			return "https://" + r.Host
+		},
+		JWKSPath:                          "/oauth/jwks.json",
+		RegistrationPath:                  "/oauth/register",
+		ScopesSupported:                   []string{"mcp"},
+		TokenEndpointAuthMethodsSupported: []string{"none"},
+		Key:                               key,
+		Handler:                           handler,
+		Now:                               fixedNow,
+	})
+	if err != nil {
+		t.Fatalf("New with IssuerFunc: %v", err)
+	}
+	mux := http.NewServeMux()
+	s.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil)
+	req.Host = "dyn.example"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("metadata code = %d", rec.Code)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta["issuer"] != "https://dyn.example" {
+		t.Errorf("issuer = %v, want https://dyn.example", meta["issuer"])
+	}
+	if meta["jwks_uri"] != "https://dyn.example/oauth/jwks.json" {
+		t.Errorf("jwks_uri = %v", meta["jwks_uri"])
+	}
+	if meta["registration_endpoint"] != "https://dyn.example/oauth/register" {
+		t.Errorf("registration_endpoint = %v", meta["registration_endpoint"])
+	}
+	scopes, ok := meta["scopes_supported"].([]any)
+	if !ok || len(scopes) != 1 || scopes[0] != "mcp" {
+		t.Errorf("scopes_supported = %v", meta["scopes_supported"])
+	}
+	authMethods, ok := meta["token_endpoint_auth_methods_supported"].([]any)
+	if !ok || len(authMethods) != 1 || authMethods[0] != "none" {
+		t.Errorf("token_endpoint_auth_methods_supported = %v", meta["token_endpoint_auth_methods_supported"])
+	}
+
+	// Protected resource metadata also uses dynamic issuer and scopes_supported.
+	req = httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil)
+	req.Host = "dyn.example"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var prm map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &prm); err != nil {
+		t.Fatal(err)
+	}
+	if prm["resource"] != "https://dyn.example/mcp" {
+		t.Errorf("resource = %v", prm["resource"])
+	}
+	prmScopes, ok := prm["scopes_supported"].([]any)
+	if !ok || len(prmScopes) != 1 || prmScopes[0] != "mcp" {
+		t.Errorf("prm scopes_supported = %v", prm["scopes_supported"])
+	}
+
+	// Custom JWKS path is mounted and serves the key.
+	req = httptest.NewRequest(http.MethodGet, "/oauth/jwks.json", nil)
+	req.Host = "dyn.example"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("custom jwks code = %d", rec.Code)
+	}
+
+	// MCP middleware verifies against IssuerFunc.
+	tok, err := key.IssueToken(oauth.TokenClaims{
+		Issuer:   "https://dyn.example",
+		Subject:  "user-1",
+		Audience: "https://dyn.example/mcp",
+		Now:      fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpHandler := s.MCP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req = httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req.Host = "dyn.example"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	mcpHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("mcp dynamic issuer code = %d, want 200", rec.Code)
+	}
+}
