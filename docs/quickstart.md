@@ -2,16 +2,32 @@
 
 From zero to a running MCP server in a few minutes. Requires Go 1.26+.
 
+## Which path should I pick?
+
+```mermaid
+flowchart TD
+    q1["Long-lived project?"]
+    q1 -- "Yes" --> q2["Need custom resources or middleware?"]
+    q1 -- "No (quick prototype)" --> fork["Path 3: Fork Template (make rename)"]
+    q2 -- "No (just tools)" --> lib["Path 1: api.NewWithOptions"]
+    q2 -- "Yes" --> core["Path 2: api.NewCore"]
+    lib --> q3["Exposing over HTTP with OAuth?"]
+    core --> q3
+    q3 -- "Yes" --> oauth["Path 4: Add appliance/oauth"]
+    q3 -- "No (stdio or proxy auth)" --> done["Ship & run make check"]
+```
+
 ## Path 1 — Import the library (recommended)
 
 Canonical module: `github.com/neflalabs/mayamcp`. The published module version is
-`v0.1.0`. Older `v2026.11.x` CalVer labels were removed from the remote because
-Go reads `v2026` as a major version.
+`v0.2.1` (and `appliance/v0.2.1` for the optional OAuth module). Older
+`v2026.11.x` CalVer labels were removed from the remote because Go reads
+`v2026` as a major version.
 
 ```sh
 mkdir my-mcp && cd my-mcp
 go mod init example.com/my-mcp
-go get github.com/neflalabs/mayamcp@v0.1.0
+go get github.com/neflalabs/mayamcp@v0.2.1
 go mod tidy
 ```
 
@@ -94,6 +110,19 @@ make rename MODULE=github.com/acme/custom-mcp
 This updates `go.mod`, imports in `*.go`/`*.md`, the binary name, `cmd/`, CI,
 `.gitignore`, **and** `consumer/go.mod`. Core fixes do not reach a fork
 automatically — choose Path 1 for long-lived consumers.
+
+## Path 4 — Expose over Streamable HTTP with optional OAuth 2.1
+
+When your MCP server runs behind HTTP and needs RFC-compliant OAuth 2.1
+(`/.well-known/oauth-authorization-server`, `/.well-known/jwks.json`, and a
+Bearer-only `/mcp` guard), add the optional `appliance/` module:
+
+```sh
+go get github.com/neflalabs/mayamcp/appliance@v0.2.1
+```
+
+Then wrap `mcp.NewStreamableHTTPHandler` with `server.MCP(...)` — see the full
+setup and sequence diagram in [`appliance.md`](appliance.md).
 
 ## Running this template directly
 

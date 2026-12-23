@@ -11,11 +11,40 @@ want tools over stdio, you never see this module.
 ## Install
 
 ```sh
-go get github.com/neflalabs/mayamcp/appliance/oauth@appliance/v0.2.0
+go get github.com/neflalabs/mayamcp/appliance/oauth@appliance/v0.2.1
 ```
 
 The `appliance/v0.x.y` tag versions this module independently from the core
 `v0.x.y` tag. Both can evolve at their own pace.
+
+## How the OAuth 2.1 & MCP flows fit together
+
+Browser login uses an `HttpOnly` HMAC-signed cookie, while `/mcp` accepts
+**Bearer tokens only** (or your optional `StaticAuth` hook).
+
+```mermaid
+sequenceDiagram
+    actor User as Browser / Client
+    participant App as OAuth Handler
+    participant Store as oauth.Store
+    participant IdP as Provider (Exchange)
+    participant MCP as /mcp (server.MCP)
+
+    Note over User,IdP: Flow A — Browser Login (PKCE S256)
+    User->>App: GET /oauth/login
+    App->>Store: SaveState(state, verifier, ttl)
+    App-->>User: 302 to IdP + signed state cookie
+    User->>App: GET /oauth/callback?code=...&state=...
+    App->>Store: ConsumeState(state)
+    App->>IdP: Exchange(code, verifier)
+    IdP-->>App: Session(subject, expiresAt)
+    App-->>User: 302 to PostLoginURL + signed session cookie
+
+    Note over User,MCP: Flow B — Machine /mcp Request
+    User->>MCP: POST /mcp (Authorization: Bearer <ES256 JWT>)
+    MCP->>MCP: VerifyToken (sig -> claims -> exp/iat -> iss/aud)
+    MCP-->>User: 200 OK (with claims in context)
+```
 
 ## What is in it today
 
@@ -36,7 +65,9 @@ key, _ := oauth.GenerateSigningKey()      // ES256 / P-256
 
 - State is single-use via a `Store`; `VerifyState` enforces TTL in constant time.
 - Cookies are HMAC-SHA256 signed and bound to the cookie name.
-- JWTs are `at+jwt` / ES256 with issuer and audience checks.
+- JWTs are `at+jwt` / ES256 with issuer, audience, and future `iat` checks; the
+  signature is verified before decoding claims, and `keyID()` hashes the full
+  uncompressed P-256 public key.
 - Refresh rotation revokes the whole token family on replay.
 - Auth log records use the `auth: ` prefix — never `tool: `.
 
@@ -44,9 +75,11 @@ key, _ := oauth.GenerateSigningKey()      // ES256 / P-256
 
 ```go
 handler, _ := oauth.New(oauth.Config{
-	ClientID:    "client-1",
-	AuthURL:     "https://provider.example/authorize",
-	RedirectURL: "https://app.example/oauth/callback",
+	ClientID:      "client-1",
+	AuthURL:       "https://provider.example/authorize",
+	RedirectURL:   "https://app.example/oauth/callback",
+	PostLoginURL:  "https://app.example/", // optional; avoids redirecting back to callback
+	PostLogoutURL: "https://app.example/", // optional; defaults to PostLoginURL or RedirectURL
 	Cookie: oauth.CookieOptions{
 		Name:   "app_session",
 		Key:    keyFromConfig,      // supplied by the application
@@ -66,9 +99,9 @@ srv.RegisterRoutes(mux)
 mux.Handle("/mcp", srv.MCP(mcpHandler))
 ```
 
-The MCP guard accepts **Bearer tokens only**. A browser session cookie is
-never accepted against `/mcp`, so a leaked cookie cannot be replayed as a
-machine credential.
+The MCP guard accepts **Bearer tokens only** (case-insensitive scheme per RFC
+9110). A browser session cookie is never accepted against `/mcp`, so a leaked
+cookie cannot be replayed as a machine credential.
 
 Optional fields on `server.Config` let multi-host or DCR-enabled servers plug
 in without forking discovery:
@@ -80,8 +113,11 @@ in without forking discovery:
 - `TokenEndpointAuthMethodsSupported`: advertise `token_endpoint_auth_methods_supported`.
 
 `oauth.NewMemoryStore()` provides a concurrency-safe in-memory `Store` for
-tests and single-process deployments. Applications that need durable refresh
-tokens implement `oauth.Store` against their own database or JSON file.
+tests and single-process deployments; it automatically prunes expired `states`,
+`refreshes`, and `revoked` entries on writes. Applications that need durable
+or multi-instance refresh tokens implement `oauth.Store` against their own
+database or JSON file and must execute `LoadRefresh → IsRevoked → ConsumeRefresh`
+atomically (e.g. in a single transaction).
 
 ## Integration boundary (Source of Truth)
 

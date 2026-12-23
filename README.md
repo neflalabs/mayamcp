@@ -9,14 +9,16 @@ the operating system — the front end chooses a transport at startup.
 project-specific term used in these docs.
 
 ```sh
-go get github.com/neflalabs/mayamcp@v0.1.0
+go get github.com/neflalabs/mayamcp@v0.2.1
+# Optional OAuth 2.1 appliance module:
+go get github.com/neflalabs/mayamcp/appliance@v0.2.1
 ```
 
 > **Version note:** `v0.x.y` is the only version scheme for modules and GitHub
-> Releases. Use `@v0.1.0` for a pinned dependency, or `@main` if you want the
-> latest code. Older `v2026.11.x` labels were CalVer release dates and have
-> been removed from the remote — Go reads `v2026` as a major version. See
-> [Versioning](#versioning).
+> Releases. Use `@v0.2.1` (and `appliance@v0.2.1` if you use the OAuth module)
+> for a pinned dependency, or `@main` if you want the latest code. Older
+> `v2026.11.x` labels were CalVer release dates and have been removed from the
+> remote — Go reads `v2026` as a major version. See [Versioning](#versioning).
 
 ## Why "MayaMCP"?
 
@@ -32,6 +34,27 @@ go get github.com/neflalabs/mayamcp@v0.1.0
   patterns but drops that application's identity, UI, and domain. The upstream
   application is now the reference consumer; MayaMCP is the source of truth for
   core fixes. You do not need to know `NgodingMCP` to use this template.
+
+## Architecture at a glance
+
+```mermaid
+flowchart TD
+    app["Your Go MCP App"]
+    trans["Transport (stdio or Streamable HTTP)"]
+    api["mayamcp/api (Public Facade)"]
+    core["internal/app (NewCore) + internal/mcpserver"]
+    oauth["mayamcp/appliance/oauth (Optional OAuth 2.1)"]
+    srv["mayamcp/appliance/oauth/server (Discovery & Bearer Guard)"]
+
+    app --> trans
+    app --> api
+    api --> core
+    trans --> core
+    app -. "if HTTP needs OAuth" .-> srv
+    srv --> oauth
+```
+
+The core never imports `appliance/`. You can start with a tiny `stdio` server and add HTTP or OAuth 2.1 later without rewriting tools.
 
 ## Design principles
 
@@ -155,6 +178,7 @@ embedding application or a reverse proxy.
 | Register a short JSON confirmation without `outputSchema` | `api.AddUntypedTool` |
 | Log tool activity yourself | `api.ActivityMiddleware`, `api.MeasureActivity`, `api.SanitizeTarget` |
 | Count tools from a consumer | `api.CountTools` |
+| Add optional OAuth 2.1 primitives / Bearer guard | `appliance/oauth`, `appliance/oauth/server` ([guide](docs/appliance.md)) |
 
 `api/` is the only supported import surface; `internal/` cannot be imported
 from another module. See [`docs/api-guide.md`](docs/api-guide.md).
@@ -163,6 +187,7 @@ from another module. See [`docs/api-guide.md`](docs/api-guide.md).
 
 ```text
 api/                    public façade (aliases + delegation only)
+appliance/oauth/        optional OAuth 2.1 primitives & opt-in server glue (separate module)
 internal/mcpserver/     transport-agnostic core: identity, tools, activity log
 internal/app/           NewCore builder without a listener
 cmd/mayamcp/            transport selector (stdio / Streamable HTTP)
@@ -177,6 +202,7 @@ docs/                   developer guides (start at docs/README.md)
 make test            # go test -count=1 ./...
 make check           # gofmt, go vet, staticcheck, go test -race
 make consumer-test   # external module, imports only api
+make appliance-test  # optional appliance/oauth module tests
 ```
 
 The `tools/list` contract is locked by
@@ -200,15 +226,17 @@ MINOR bump; removals or signature changes require one plus a migration note in
 prefix never change through a routine `api` change.
 
 `v0.*` tags drive `.github/workflows/release.yml`, GitHub Releases, and binary
-artifacts. `v0.1.0` is the current published baseline. Older `v2026.11.x`
-CalVer labels were removed from the remote because Go reads `v2026` as a major
-version; use `@v0.x.y` or `@main` instead.
+artifacts. `v0.2.1` (and `appliance/v0.2.1` for the optional OAuth module) is
+the current published release. Older `v2026.11.x` CalVer labels were removed
+from the remote because Go reads `v2026` as a major version; use `@v0.x.y` or
+`@main` instead.
 
 ## Documentation
 
 Start with [`docs/README.md`](docs/README.md). The most useful next reads are
 [`docs/quickstart.md`](docs/quickstart.md),
-[`docs/api-guide.md`](docs/api-guide.md), and
+[`docs/api-guide.md`](docs/api-guide.md),
+[`docs/appliance.md`](docs/appliance.md), and
 [`docs/observability.md`](docs/observability.md).
 
 ## Contributing

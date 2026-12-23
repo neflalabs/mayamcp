@@ -2,6 +2,16 @@
 
 Start with the row that matches what you are trying to do.
 
+```mermaid
+flowchart LR
+    start["New Go MCP Developer"] --> qs["quickstart.md (Pick a Path)"]
+    qs --> tool["creating-tools.md (Add 1 Tool)"]
+    tool --> full["tool-authoring.md (Full Domain Server)"]
+    full --> obs["observability.md (Activity Logs)"]
+    qs --> api["api-guide.md (Export Map)"]
+    full -. "Need HTTP Auth?" .-> app["appliance.md (OAuth 2.1)"]
+```
+
 | Document | For | Contents |
 |---|---|---|
 | [`GLOSSARY.md`](GLOSSARY.md) | "What does this term mean?" | Every project-specific and protocol term, defined once |
