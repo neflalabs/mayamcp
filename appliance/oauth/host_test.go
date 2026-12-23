@@ -18,6 +18,7 @@ func TestValidRequestHost(t *testing.T) {
 	for _, host := range []string{
 		"", "bad host", "example.com:abc", "example.com:99999", "evil\nheader",
 		"evil\\bad", "[::1", "a..b", string(make([]byte, 254)),
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
 	} {
 		if ValidRequestHost(host) {
 			t.Errorf("ValidRequestHost(%q) = true, want false", host)

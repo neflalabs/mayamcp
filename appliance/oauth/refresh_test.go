@@ -79,3 +79,33 @@ func TestRotateRefreshPreservesSessionID(t *testing.T) {
 		t.Errorf("SessionID = %q, want %q", rec.SessionID, "tok-1234")
 	}
 }
+
+func TestMemoryStorePrunesExpiredEntries(t *testing.T) {
+	ctx := context.Background()
+	cur := refreshNow
+	st := NewMemoryStoreWithClock(func() time.Time { return cur })
+
+	if err := st.SaveState(ctx, "s-old", []byte("v"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRefresh(ctx, "r-old", RefreshRecord{Family: "f1", Subject: "u"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeFamily(ctx, "f-old", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	cur = cur.Add(2 * time.Minute)
+	if err := st.SaveState(ctx, "s-new", []byte("v2"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.states) != 1 {
+		t.Fatalf("states len = %d, want 1", len(st.states))
+	}
+	if len(st.refreshes) != 0 {
+		t.Fatalf("refreshes len = %d, want 0", len(st.refreshes))
+	}
+	if len(st.revoked) != 0 {
+		t.Fatalf("revoked len = %d, want 0", len(st.revoked))
+	}
+}

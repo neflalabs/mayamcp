@@ -23,17 +23,19 @@ type Session struct {
 // supplied through Exchange; this module never hardcodes a provider or
 // credentials.
 type Config struct {
-	Issuer       string
-	ClientID     string
-	ClientSecret string
-	AuthURL      string
-	TokenURL     string
-	RedirectURL  string
-	Scopes       []string
-	StateTTL     time.Duration
-	Cookie       CookieOptions
-	Exchange     func(ctx context.Context, code, verifier string) (Session, error)
-	Now          func() time.Time
+	Issuer        string
+	ClientID      string
+	ClientSecret  string
+	AuthURL       string
+	TokenURL      string
+	RedirectURL   string
+	PostLoginURL  string // optional post-callback redirect target; defaults to RedirectURL
+	PostLogoutURL string // optional post-logout redirect target; defaults to PostLoginURL or RedirectURL
+	Scopes        []string
+	StateTTL      time.Duration
+	Cookie        CookieOptions
+	Exchange      func(ctx context.Context, code, verifier string) (Session, error)
+	Now           func() time.Time
 }
 
 // Verifier confirms that a session subject is still valid. It is intentionally
@@ -155,7 +157,11 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, NewSessionCookie(h.cfg.Cookie.Name, raw, h.cfg.Cookie))
 	h.logger.Info("auth: callback ✓")
-	http.Redirect(w, r, h.cfg.RedirectURL, http.StatusFound)
+	target := h.cfg.RedirectURL
+	if h.cfg.PostLoginURL != "" {
+		target = h.cfg.PostLoginURL
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // Logout clears the session cookie and redirects back to the application.
@@ -170,7 +176,13 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 	})
 	h.logger.Info("auth: logout ✓")
-	http.Redirect(w, r, h.cfg.RedirectURL, http.StatusFound)
+	target := h.cfg.RedirectURL
+	if h.cfg.PostLogoutURL != "" {
+		target = h.cfg.PostLogoutURL
+	} else if h.cfg.PostLoginURL != "" {
+		target = h.cfg.PostLoginURL
+	}
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 // SessionFromRequest returns the signed session carried by the request, if

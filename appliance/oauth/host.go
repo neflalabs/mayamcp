@@ -21,7 +21,9 @@ func GuardHost(next http.Handler) http.Handler {
 
 // ValidRequestHost accepts a DNS name, IPv4 literal, or bracketed IPv6 literal
 // with an optional digits-only port. Rejected characters cannot break out of
-// a URL, header value, or JSON string.
+// a URL, header value, or JSON string. Underscores are intentionally allowed
+// to support internal/Docker service hostnames, while each label is capped at
+// 63 characters.
 func ValidRequestHost(host string) bool {
 	if host == "" || len(host) > 253 {
 		return false
@@ -46,6 +48,11 @@ func ValidRequestHost(host string) bool {
 	}
 	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
 		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
 	}
 	for _, c := range host {
 		valid := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||

@@ -110,11 +110,18 @@ func (k *SigningKey) JWK() map[string]string {
 }
 
 func keyID(private *ecdsa.PrivateKey) string {
-	raw, err := json.Marshal(map[string]string{"kty": "EC", "crv": "P-256"})
-	if err != nil || private == nil {
+	if private == nil {
 		return "kid-unknown"
 	}
-	sum := sha256.Sum256(append(raw, private.PublicKey.X.Bytes()...))
+	pub, err := private.PublicKey.Bytes()
+	if err != nil {
+		return "kid-unknown"
+	}
+	raw, err := json.Marshal(map[string]string{"kty": "EC", "crv": "P-256"})
+	if err != nil {
+		return "kid-unknown"
+	}
+	sum := sha256.Sum256(append(raw, pub...))
 	return "kid-" + base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
@@ -172,15 +179,6 @@ func VerifyToken(token string, pub *ecdsa.PublicKey, issuer string, now func() t
 		return nil, errInvalidToken
 	}
 
-	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, errInvalidToken
-	}
-	var claims TokenClaims
-	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
-		return nil, errInvalidToken
-	}
-
 	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || len(signature) != 64 {
 		return nil, errInvalidToken
@@ -191,7 +189,20 @@ func VerifyToken(token string, pub *ecdsa.PublicKey, issuer string, now func() t
 		new(big.Int).SetBytes(signature[32:])) {
 		return nil, errInvalidToken
 	}
-	if clock(now)().Unix() >= claims.ExpiresAt {
+
+	claimsBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, errInvalidToken
+	}
+	var claims TokenClaims
+	if err := json.Unmarshal(claimsBytes, &claims); err != nil {
+		return nil, errInvalidToken
+	}
+	current := clock(now)().Unix()
+	if claims.IssuedAt > current {
+		return nil, errInvalidToken
+	}
+	if current >= claims.ExpiresAt {
 		return nil, errExpiredToken
 	}
 	if claims.Issuer != issuer || (claims.Audience != issuer && claims.Audience != issuer+"/mcp") {

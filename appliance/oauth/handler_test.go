@@ -150,3 +150,37 @@ func TestCallbackSuccessAndSessionMiddleware(t *testing.T) {
 		t.Errorf("secret leaked into log: %q", logs.String())
 	}
 }
+
+func TestCallbackAndLogoutUsePostRedirectURLs(t *testing.T) {
+	cfg, st, logger, _ := testHandlerConfig(t, func(_ context.Context, _, _ string) (Session, error) {
+		return Session{Subject: "user-1", ExpiresAt: testNow.Add(time.Hour)}, nil
+	})
+	cfg.RedirectURL = "https://app.example/oauth/callback"
+	cfg.PostLoginURL = "https://app.example/dashboard"
+	cfg.PostLogoutURL = "https://app.example/goodbye"
+
+	h, err := New(cfg, funcVerifier(func(context.Context, string) (Session, error) { return Session{}, nil }), st, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loginRec := httptest.NewRecorder()
+	h.Login(loginRec, httptest.NewRequest(http.MethodGet, "/login", nil))
+	stateCookie := loginRec.Result().Cookies()[0]
+	target, _ := url.Parse(loginRec.Header().Get("Location"))
+	state := target.Query().Get("state")
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/oauth/callback?code=c&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(stateCookie)
+	cbRec := httptest.NewRecorder()
+	h.Callback(cbRec, cbReq)
+	if got := cbRec.Header().Get("Location"); got != "https://app.example/dashboard" {
+		t.Fatalf("Callback Location = %q, want %q", got, "https://app.example/dashboard")
+	}
+
+	loRec := httptest.NewRecorder()
+	h.Logout(loRec, httptest.NewRequest(http.MethodPost, "/logout", nil))
+	if got := loRec.Header().Get("Location"); got != "https://app.example/goodbye" {
+		t.Fatalf("Logout Location = %q, want %q", got, "https://app.example/goodbye")
+	}
+}

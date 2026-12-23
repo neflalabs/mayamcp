@@ -9,6 +9,7 @@ coverage.html
 
 # Catatan kerja lokal (private notebook)
 /TaskDev/
+/mcp-as-template.md
 
 # Environment & rahasia lokal
 .env

@@ -141,11 +141,16 @@ func (s *Server) MCP(next http.Handler) http.Handler {
 			return
 		}
 		header := r.Header.Get("Authorization")
-		if !strings.HasPrefix(header, "Bearer ") {
+		scheme, token, ok := strings.Cut(header, " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") {
 			s.unauthorized(w)
 			return
 		}
-		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		token = strings.TrimSpace(token)
+		if token == "" {
+			s.unauthorized(w)
+			return
+		}
 		claims, err := oauth.VerifyToken(token, s.cfg.Key.Public(), s.issuer(r), s.cfg.Now)
 		if err != nil {
 			s.unauthorized(w)

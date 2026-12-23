@@ -17,7 +17,9 @@ type RefreshRecord struct {
 
 // Store holds single-use state and refresh grants. A caller can implement it
 // with a database; MemoryStore is the in-process default for tests and small
-// deployments.
+// deployments. Multi-instance Store implementations must execute the
+// LoadRefresh -> IsRevoked -> ConsumeRefresh sequence atomically (e.g. inside
+// a single database transaction or conditional UPDATE) to avoid TOCTOU races.
 type Store interface {
 	SaveState(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	ConsumeState(ctx context.Context, key string) ([]byte, bool, error)
@@ -67,10 +69,30 @@ func NewMemoryStoreWithClock(now func() time.Time) *MemoryStore {
 	}
 }
 
+func (s *MemoryStore) pruneLocked(now time.Time) {
+	for k, e := range s.states {
+		if now.After(e.exp) {
+			delete(s.states, k)
+		}
+	}
+	for k, e := range s.refreshes {
+		if now.After(e.exp) {
+			delete(s.refreshes, k)
+		}
+	}
+	for k, exp := range s.revoked {
+		if now.After(exp) {
+			delete(s.revoked, k)
+		}
+	}
+}
+
 func (s *MemoryStore) SaveState(_ context.Context, key string, value []byte, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.states[key] = stateEntry{value: append([]byte(nil), value...), exp: s.now().Add(ttl)}
+	now := s.now()
+	s.pruneLocked(now)
+	s.states[key] = stateEntry{value: append([]byte(nil), value...), exp: now.Add(ttl)}
 	return nil
 }
 
@@ -91,7 +113,9 @@ func (s *MemoryStore) ConsumeState(_ context.Context, key string) ([]byte, bool,
 func (s *MemoryStore) SaveRefresh(_ context.Context, token string, rec RefreshRecord, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refreshes[token] = &refreshEntry{rec: rec, exp: s.now().Add(ttl)}
+	now := s.now()
+	s.pruneLocked(now)
+	s.refreshes[token] = &refreshEntry{rec: rec, exp: now.Add(ttl)}
 	return nil
 }
 
@@ -119,7 +143,9 @@ func (s *MemoryStore) ConsumeRefresh(_ context.Context, token string) (RefreshRe
 func (s *MemoryStore) RevokeFamily(_ context.Context, family string, ttl time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.revoked[family] = s.now().Add(ttl)
+	now := s.now()
+	s.pruneLocked(now)
+	s.revoked[family] = now.Add(ttl)
 	return nil
 }
 
