@@ -66,6 +66,9 @@ func New(cfg Config, verifier Verifier, st Store, logger *slog.Logger) (*Handler
 	if cfg.Cookie.Name == "" || len(cfg.Cookie.Key) < 16 {
 		return nil, errors.New("oauth: Cookie.Name and a 16-byte Cookie.Key are required")
 	}
+	if cfg.Exchange == nil {
+		return nil, errors.New("oauth: Exchange callback is required")
+	}
 	if cfg.StateTTL <= 0 {
 		cfg.StateTTL = defaultTTL
 	}
@@ -75,9 +78,30 @@ func New(cfg Config, verifier Verifier, st Store, logger *slog.Logger) (*Handler
 	return &Handler{cfg: cfg, verifier: verifier, store: st, logger: logger}, nil
 }
 
+func (h *Handler) stateCookieName() string {
+	return h.cfg.Cookie.Name + "_state"
+}
+
+func (h *Handler) clearStateCookie(w http.ResponseWriter) {
+	sameSite := h.cfg.Cookie.SameSite
+	if sameSite == 0 {
+		sameSite = http.SameSiteLaxMode
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     h.stateCookieName(),
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   h.cfg.Cookie.Secure,
+		SameSite: sameSite,
+		MaxAge:   -1,
+	})
+}
+
 // Login stores a single-use state with its PKCE verifier and redirects to the
 // configured authorization endpoint.
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
 	state, err := NewState(h.cfg.Now)
 	if err != nil {
@@ -93,12 +117,14 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "oauth: storage error", http.StatusInternalServerError)
 		return
 	}
-	raw, err := SignCookie(h.cfg.Cookie.Name, []byte(state), h.cfg.Cookie.Key, h.cfg.Cookie)
+	stateOpts := h.cfg.Cookie
+	stateOpts.TTL = h.cfg.StateTTL
+	raw, err := SignCookie(h.stateCookieName(), []byte(state), h.cfg.Cookie.Key, stateOpts)
 	if err != nil {
 		http.Error(w, "oauth: cookie error", http.StatusInternalServerError)
 		return
 	}
-	http.SetCookie(w, NewSessionCookie(h.cfg.Cookie.Name, raw, h.cfg.Cookie))
+	http.SetCookie(w, NewSessionCookie(h.stateCookieName(), raw, stateOpts))
 
 	target, err := url.Parse(h.cfg.AuthURL)
 	if err != nil {
@@ -121,21 +147,31 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 // Callback validates state, exchanges the code through Config.Exchange, and
 // sets a signed session cookie. Nothing sensitive is logged.
 func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
+	if oauthErr := r.URL.Query().Get("error"); oauthErr != "" {
+		h.clearStateCookie(w)
+		http.Error(w, "oauth: authorization failed", http.StatusBadRequest)
+		return
+	}
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
-	cookie, err := r.Cookie(h.cfg.Cookie.Name)
+	if code == "" {
+		http.Error(w, "oauth: missing authorization code", http.StatusBadRequest)
+		return
+	}
+	cookie, err := r.Cookie(h.stateCookieName())
 	if err != nil {
 		http.Error(w, "oauth: missing state cookie", http.StatusBadRequest)
 		return
 	}
-	cookieState, err := VerifyCookie(h.cfg.Cookie.Name, cookie.Value, h.cfg.Cookie.Key, h.cfg.Cookie.TTL, h.cfg.Now)
-	if err != nil || string(cookieState) != state {
+	cookieState, err := VerifyCookie(h.stateCookieName(), cookie.Value, h.cfg.Cookie.Key, h.cfg.StateTTL, h.cfg.Now)
+	if err != nil {
 		http.Error(w, "oauth: invalid state cookie", http.StatusBadRequest)
 		return
 	}
-	if err := VerifyState(state, state, h.cfg.StateTTL, h.cfg.Now); err != nil {
-		http.Error(w, "oauth: expired state", http.StatusBadRequest)
+	if err := VerifyState(string(cookieState), state, h.cfg.StateTTL, h.cfg.Now); err != nil {
+		http.Error(w, "oauth: invalid or expired state", http.StatusBadRequest)
 		return
 	}
 	verifier, ok, err := h.store.ConsumeState(ctx, "state:"+state)
@@ -143,6 +179,7 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "oauth: state already used", http.StatusBadRequest)
 		return
 	}
+	h.clearStateCookie(w)
 	session, err := h.cfg.Exchange(ctx, code, string(verifier))
 	if err != nil {
 		http.Error(w, "oauth: token exchange failed", http.StatusBadGateway)
@@ -166,6 +203,7 @@ func (h *Handler) Callback(w http.ResponseWriter, r *http.Request) {
 
 // Logout clears the session cookie and redirects back to the application.
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	http.SetCookie(w, &http.Cookie{
 		Name:     h.cfg.Cookie.Name,
 		Value:    "",
@@ -196,15 +234,17 @@ func (h *Handler) SessionFromRequest(r *http.Request) (Session, bool) {
 	if err != nil {
 		return Session{}, false
 	}
-	parts := strings.SplitN(string(value), "|", 2)
-	if len(parts) != 2 {
+	rawSession := string(value)
+	sep := strings.LastIndexByte(rawSession, '|')
+	if sep <= 0 || sep == len(rawSession)-1 {
 		return Session{}, false
 	}
-	expiry, err := strconv.ParseInt(parts[1], 10, 64)
+	subject := rawSession[:sep]
+	expiry, err := strconv.ParseInt(rawSession[sep+1:], 10, 64)
 	if err != nil || clock(h.cfg.Now)().Unix() >= expiry {
 		return Session{}, false
 	}
-	return Session{Subject: parts[0], ExpiresAt: time.Unix(expiry, 0)}, true
+	return Session{Subject: subject, ExpiresAt: time.Unix(expiry, 0)}, true
 }
 
 // Middleware rejects requests without a valid session and delegates to the

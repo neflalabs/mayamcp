@@ -324,7 +324,10 @@ func hostOrSafeValue(raw string) string {
 // single, query-free token and drops full URLs, credential-style userinfo
 // (user:pass@host) and multi-word shell text. A plain scoped name such as
 // "@scope/pkg" is kept: the "@" alone is not a secret. It returns "" when
-// nothing safe remains.
+// nothing safe remains. Callers must never place raw secrets or opaque tokens
+// under allowlisted keys such as "name", "id", or "target" — a plain
+// single-word token without URL syntax cannot be distinguished from a normal
+// identifier.
 func safeTargetValue(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {

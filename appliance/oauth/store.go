@@ -2,9 +2,28 @@ package oauth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"sync"
 	"time"
 )
+
+func refreshKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+const (
+	defaultMaxStates    = 10_000
+	defaultMaxRefreshes = 10_000
+	defaultMaxRevoked   = 10_000
+	pruneInterval       = 30 * time.Second
+)
+
+// ErrStoreFull is returned by MemoryStore when an entry cap is reached after
+// pruning expired records.
+var ErrStoreFull = errors.New("oauth: memory store capacity reached")
 
 // RefreshRecord is the server-side half of a refresh token. A family groups
 // every token produced by rotating the same original grant.
@@ -19,7 +38,8 @@ type RefreshRecord struct {
 // with a database; MemoryStore is the in-process default for tests and small
 // deployments. Multi-instance Store implementations must execute the
 // LoadRefresh -> IsRevoked -> ConsumeRefresh sequence atomically (e.g. inside
-// a single database transaction or conditional UPDATE) to avoid TOCTOU races.
+// a single database transaction or conditional UPDATE) to avoid TOCTOU races,
+// and should store a SHA-256 digest rather than the raw refresh token.
 type Store interface {
 	SaveState(ctx context.Context, key string, value []byte, ttl time.Duration) error
 	ConsumeState(ctx context.Context, key string) ([]byte, bool, error)
@@ -44,11 +64,15 @@ type refreshEntry struct {
 // MemoryStore is a concurrency-safe in-memory Store. It is intentionally
 // process-local; multi-instance deployments should supply their own Store.
 type MemoryStore struct {
-	mu        sync.Mutex
-	states    map[string]stateEntry
-	refreshes map[string]*refreshEntry
-	revoked   map[string]time.Time
-	now       func() time.Time
+	mu           sync.Mutex
+	states       map[string]stateEntry
+	refreshes    map[string]*refreshEntry
+	revoked      map[string]time.Time
+	now          func() time.Time
+	lastPrune    time.Time
+	maxStates    int
+	maxRefreshes int
+	maxRevoked   int
 }
 
 // NewMemoryStore creates an empty store using time.Now as its clock.
@@ -62,11 +86,22 @@ func NewMemoryStoreWithClock(now func() time.Time) *MemoryStore {
 		now = time.Now
 	}
 	return &MemoryStore{
-		states:    make(map[string]stateEntry),
-		refreshes: make(map[string]*refreshEntry),
-		revoked:   make(map[string]time.Time),
-		now:       now,
+		states:       make(map[string]stateEntry),
+		refreshes:    make(map[string]*refreshEntry),
+		revoked:      make(map[string]time.Time),
+		now:          now,
+		maxStates:    defaultMaxStates,
+		maxRefreshes: defaultMaxRefreshes,
+		maxRevoked:   defaultMaxRevoked,
 	}
+}
+
+func (s *MemoryStore) maybePruneLocked(now time.Time, force bool) {
+	if !force && !s.lastPrune.IsZero() && now.Sub(s.lastPrune) < pruneInterval {
+		return
+	}
+	s.pruneLocked(now)
+	s.lastPrune = now
 }
 
 func (s *MemoryStore) pruneLocked(now time.Time) {
@@ -91,7 +126,12 @@ func (s *MemoryStore) SaveState(_ context.Context, key string, value []byte, ttl
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
+	_, exists := s.states[key]
+	full := !exists && s.maxStates > 0 && len(s.states) >= s.maxStates
+	s.maybePruneLocked(now, full)
+	if !exists && s.maxStates > 0 && len(s.states) >= s.maxStates {
+		return ErrStoreFull
+	}
 	s.states[key] = stateEntry{value: append([]byte(nil), value...), exp: now.Add(ttl)}
 	return nil
 }
@@ -114,15 +154,21 @@ func (s *MemoryStore) SaveRefresh(_ context.Context, token string, rec RefreshRe
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
-	s.refreshes[token] = &refreshEntry{rec: rec, exp: now.Add(ttl)}
+	key := refreshKey(token)
+	_, exists := s.refreshes[key]
+	full := !exists && s.maxRefreshes > 0 && len(s.refreshes) >= s.maxRefreshes
+	s.maybePruneLocked(now, full)
+	if !exists && s.maxRefreshes > 0 && len(s.refreshes) >= s.maxRefreshes {
+		return ErrStoreFull
+	}
+	s.refreshes[key] = &refreshEntry{rec: rec, exp: now.Add(ttl)}
 	return nil
 }
 
 func (s *MemoryStore) LoadRefresh(_ context.Context, token string) (RefreshRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.refreshes[token]
+	entry, ok := s.refreshes[refreshKey(token)]
 	if !ok || s.now().After(entry.exp) {
 		return RefreshRecord{}, false, nil
 	}
@@ -132,7 +178,7 @@ func (s *MemoryStore) LoadRefresh(_ context.Context, token string) (RefreshRecor
 func (s *MemoryStore) ConsumeRefresh(_ context.Context, token string) (RefreshRecord, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entry, ok := s.refreshes[token]
+	entry, ok := s.refreshes[refreshKey(token)]
 	if !ok || entry.consumed || s.now().After(entry.exp) {
 		return RefreshRecord{}, false, nil
 	}
@@ -144,7 +190,12 @@ func (s *MemoryStore) RevokeFamily(_ context.Context, family string, ttl time.Du
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	s.pruneLocked(now)
+	_, exists := s.revoked[family]
+	full := !exists && s.maxRevoked > 0 && len(s.revoked) >= s.maxRevoked
+	s.maybePruneLocked(now, full)
+	if !exists && s.maxRevoked > 0 && len(s.revoked) >= s.maxRevoked {
+		return ErrStoreFull
+	}
 	s.revoked[family] = now.Add(ttl)
 	return nil
 }

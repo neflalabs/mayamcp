@@ -163,6 +163,9 @@ func (k *SigningKey) IssueToken(claims TokenClaims) (string, error) {
 // VerifyToken checks the ES256 signature, expiry, issuer, and audience. The
 // audience may be the bare issuer or the issuer + "/mcp" (RFC 8707).
 func VerifyToken(token string, pub *ecdsa.PublicKey, issuer string, now func() time.Time) (*TokenClaims, error) {
+	if pub == nil {
+		return nil, errInvalidToken
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, errInvalidToken
@@ -199,6 +202,9 @@ func VerifyToken(token string, pub *ecdsa.PublicKey, issuer string, now func() t
 		return nil, errInvalidToken
 	}
 	current := clock(now)().Unix()
+	if claims.Subject == "" || claims.ExpiresAt <= claims.IssuedAt {
+		return nil, errInvalidToken
+	}
 	if claims.IssuedAt > current {
 		return nil, errInvalidToken
 	}

@@ -35,6 +35,9 @@ func testServer(t *testing.T) (*Server, *oauth.SigningKey) {
 			Name: "app_session",
 			Key:  bytes.Repeat([]byte("k"), 32),
 		},
+		Exchange: func(context.Context, string, string) (oauth.Session, error) {
+			return oauth.Session{Subject: "test-user", ExpiresAt: time.Now().Add(time.Hour)}, nil
+		},
 	}, testVerifier{}, oauth.NewMemoryStore(), nil)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
@@ -207,6 +210,9 @@ func TestDynamicIssuerAndOptionalMetadata(t *testing.T) {
 		Cookie: oauth.CookieOptions{
 			Name: "app_session",
 			Key:  bytes.Repeat([]byte("k"), 32),
+		},
+		Exchange: func(context.Context, string, string) (oauth.Session, error) {
+			return oauth.Session{Subject: "test-user", ExpiresAt: time.Now().Add(time.Hour)}, nil
 		},
 	}, testVerifier{}, oauth.NewMemoryStore(), nil)
 	if err != nil {

@@ -188,6 +188,7 @@ func newMCPHandler(core *app.Core) http.Handler {
 func warnIfNonLoopback(addr string, logger *slog.Logger) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
+		logger.Debug("skipping loopback check: unparseable listen addr", "addr", addr, "err", err)
 		return
 	}
 	// An empty host (":8080", "[::]:8080") listens on every interface.

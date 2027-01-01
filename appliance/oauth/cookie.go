@@ -84,13 +84,21 @@ func NewSessionCookie(name, raw string, o CookieOptions) *http.Cookie {
 	if o.TTL <= 0 {
 		o.TTL = defaultTTL
 	}
+	sameSite := o.SameSite
+	if sameSite == 0 {
+		sameSite = http.SameSiteLaxMode
+	}
+	maxAge := int(o.TTL.Seconds())
+	if maxAge < 1 {
+		maxAge = 1
+	}
 	return &http.Cookie{
 		Name:     name,
 		Value:    raw,
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   o.Secure,
-		SameSite: o.SameSite,
-		MaxAge:   int(o.TTL.Seconds()),
+		SameSite: sameSite,
+		MaxAge:   maxAge,
 	}
 }

@@ -7,6 +7,21 @@ versions are semver only.
 
 Artifacts and GitHub Releases: <https://github.com/neflalabs/mayamcp/releases>
 
+## v0.2.2 — 2027-01-01
+
+- **`appliance/oauth` security & reliability hardening** (`MAYA-01`–`MAYA-12`):
+  - Require non-nil `Config.Exchange` in `oauth.New` and reject provider `?error=` or empty `code` in `Callback` before consuming state (`MAYA-01`).
+  - Parse session cookies with `strings.LastIndexByte(raw, '|')` so subjects containing `|` (e.g. `auth0|user-42`) round-trip safely (`MAYA-02`).
+  - Separate the CSRF state cookie (`<cookie>_state`), clear it on callback/error, and compare state using constant-time `VerifyState(cookieState, state, ...)` (`MAYA-03`).
+  - Reject `pub == nil`, empty `sub`, and `exp <= iat` in `VerifyToken` (`MAYA-04`).
+  - Add bounded capacities (`10_000`, returning `ErrStoreFull`) and interval-throttled pruning (`30s`) in `MemoryStore`, and store SHA-256 digests (`refreshKey`) instead of raw refresh tokens (`MAYA-05`, `MAYA-06`).
+  - Default `SameSite` to `http.SameSiteLaxMode`, clamp `MaxAge >= 1` for positive TTLs, and send `Cache-Control: no-store` on `Login`/`Callback`/`Logout` (`MAYA-07`, `MAYA-11`).
+  - Reject leading zeros in port validation (`:080`) in `ValidRequestHost` (`MAYA-08`).
+  - Run `appliance-test` with `-race` and add negative unit tests for the hardened paths (`MAYA-12`).
+- **Core observability & docs** (`MAYA-09`, `MAYA-10`):
+  - Clarify `safeTargetValue` logging contract (never pass raw secrets under allowlisted keys).
+  - Log unparseable listen addresses at debug level in `warnIfNonLoopback` and remove stale `fallbackHost` comment in `internal/mcpserver/server.go`.
+
 ## v0.2.1 — 2026-12-24
 
 - **`appliance/oauth` audit hardening** (`AO-01`–`AO-07`):

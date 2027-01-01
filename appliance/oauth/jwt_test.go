@@ -134,3 +134,26 @@ func TestKeyIDDistinguishesNegatedYPoint(t *testing.T) {
 		t.Error("keyID collided for distinct P-256 points (x, y) and (x, -y)")
 	}
 }
+
+func TestVerifyTokenRejectsNilPubAndEmptySubject(t *testing.T) {
+	key, err := GenerateSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := func() time.Time { return testNow }
+	token, err := key.IssueToken(TokenClaims{
+		Issuer:   "https://mcp.example",
+		Subject:  "",
+		Audience: "https://mcp.example",
+		Now:      now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyToken(token, nil, "https://mcp.example", now); err == nil {
+		t.Error("nil public key was accepted")
+	}
+	if _, err := VerifyToken(token, key.Public(), "https://mcp.example", now); err == nil {
+		t.Error("empty subject token was accepted")
+	}
+}

@@ -62,8 +62,8 @@ type Options struct {
 // the version argument, then host.Version(), then DefaultVersion. The resolved
 // values feed both initialize.serverInfo and describe_server.
 //
-// A nil host is safe: New substitutes fallbackHost, so describe_server reports
-// the resolved identity instead of panicking at call time.
+// A nil host is safe: New falls back to DefaultName/DefaultVersion (and opts),
+// so describe_server reports the resolved identity without panicking.
 func New(host Host, version string, opts Options) *mcp.Server {
 	name := opts.Name
 	if name == "" && host != nil {

@@ -68,7 +68,7 @@ func ValidRequestHost(host string) bool {
 func ValidPort(s string) bool { return isPort(s) }
 
 func isPort(s string) bool {
-	if len(s) == 0 || len(s) > 5 {
+	if len(s) == 0 || len(s) > 5 || s[0] == '0' {
 		return false
 	}
 	for _, c := range s {

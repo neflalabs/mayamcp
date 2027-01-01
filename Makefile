@@ -57,7 +57,7 @@ consumer-test: ## Test external consumer module (api only)
 
 # Test the opt-in appliance module (its own go.mod).
 appliance-test: ## Test appliance module
-	cd appliance && GOWORK=off go test -count=1 ./...
+	cd appliance && GOWORK=off go test -count=1 -race ./...
 
 clean: ## Remove build artifacts
 	rm -f $(BINARY) coverage.out

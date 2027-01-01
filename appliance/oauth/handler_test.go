@@ -22,6 +22,11 @@ func testHandlerConfig(t *testing.T, exchange func(context.Context, string, stri
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	if exchange == nil {
+		exchange = func(context.Context, string, string) (Session, error) {
+			return Session{Subject: "stub-user", ExpiresAt: testNow.Add(time.Hour)}, nil
+		}
+	}
 	cfg := Config{
 		ClientID:    "client-1",
 		AuthURL:     "https://provider.example/authorize",
@@ -47,8 +52,14 @@ func TestNewRejectsIncompleteConfig(t *testing.T) {
 	if _, err := New(cfg, nil, st, logger); err == nil {
 		t.Fatal("nil verifier was accepted")
 	}
+	v := funcVerifier(func(context.Context, string) (Session, error) { return Session{}, nil })
+	noExchange := cfg
+	noExchange.Exchange = nil
+	if _, err := New(noExchange, v, st, logger); err == nil {
+		t.Error("nil Exchange was accepted")
+	}
 	cfg.ClientID = ""
-	if _, err := New(cfg, funcVerifier(func(context.Context, string) (Session, error) { return Session{}, nil }), st, logger); err == nil {
+	if _, err := New(cfg, v, st, logger); err == nil {
 		t.Error("missing ClientID was accepted")
 	}
 }
@@ -76,7 +87,7 @@ func TestLoginRedirectAndStateCookie(t *testing.T) {
 		t.Errorf("query = %v", q)
 	}
 	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != "app_session" || !cookies[0].HttpOnly {
+	if len(cookies) != 1 || cookies[0].Name != "app_session_state" || !cookies[0].HttpOnly {
 		t.Errorf("cookies = %+v", cookies)
 	}
 }
@@ -85,11 +96,85 @@ func TestCallbackRejectsStateMismatch(t *testing.T) {
 	cfg, st, logger, _ := testHandlerConfig(t, nil)
 	h, _ := New(cfg, funcVerifier(func(context.Context, string) (Session, error) { return Session{}, nil }), st, logger)
 	req := httptest.NewRequest(http.MethodGet, "/callback?code=abc&state=wrong", nil)
-	req.AddCookie(&http.Cookie{Name: "app_session", Value: "wrong"})
+	req.AddCookie(&http.Cookie{Name: "app_session_state", Value: "wrong"})
 	rec := httptest.NewRecorder()
 	h.Callback(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("code = %d, want 400", rec.Code)
+	}
+}
+
+func TestCallbackRejectsProviderErrorAndMissingCode(t *testing.T) {
+	exchangeCalled := false
+	cfg, st, logger, _ := testHandlerConfig(t, func(_ context.Context, _, _ string) (Session, error) {
+		exchangeCalled = true
+		return Session{Subject: "u", ExpiresAt: testNow.Add(time.Hour)}, nil
+	})
+	h, err := New(cfg, funcVerifier(func(context.Context, string) (Session, error) { return Session{}, nil }), st, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errRec := httptest.NewRecorder()
+	h.Callback(errRec, httptest.NewRequest(http.MethodGet, "/callback?error=access_denied&state=s", nil))
+	if errRec.Code != http.StatusBadRequest || exchangeCalled {
+		t.Fatalf("error callback: code=%d exchangeCalled=%v", errRec.Code, exchangeCalled)
+	}
+	emptyCodeRec := httptest.NewRecorder()
+	h.Callback(emptyCodeRec, httptest.NewRequest(http.MethodGet, "/callback?state=s", nil))
+	if emptyCodeRec.Code != http.StatusBadRequest || exchangeCalled {
+		t.Fatalf("empty code callback: code=%d exchangeCalled=%v", emptyCodeRec.Code, exchangeCalled)
+	}
+}
+
+func TestSessionSupportsPipeInSubject(t *testing.T) {
+	cfg, st, logger, _ := testHandlerConfig(t, func(_ context.Context, _, _ string) (Session, error) {
+		return Session{Subject: "auth0|user-42", ExpiresAt: testNow.Add(time.Hour)}, nil
+	})
+	h, err := New(cfg, funcVerifier(func(context.Context, string) (Session, error) { return Session{}, nil }), st, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loginRec := httptest.NewRecorder()
+	h.Login(loginRec, httptest.NewRequest(http.MethodGet, "/login", nil))
+	stateCookie := loginRec.Result().Cookies()[0]
+	target, _ := url.Parse(loginRec.Header().Get("Location"))
+	state := target.Query().Get("state")
+
+	cbReq := httptest.NewRequest(http.MethodGet, "/callback?code=c1&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(stateCookie)
+	cbRec := httptest.NewRecorder()
+	h.Callback(cbRec, cbReq)
+	if cbRec.Code != http.StatusFound {
+		t.Fatalf("callback code = %d, want 302", cbRec.Code)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range cbRec.Result().Cookies() {
+		if c.Name == "app_session" {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("missing app_session cookie")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+	req.AddCookie(sessionCookie)
+	sess, ok := h.SessionFromRequest(req)
+	if !ok || sess.Subject != "auth0|user-42" {
+		t.Fatalf("SessionFromRequest = (%+v, %v), want subject %q", sess, ok, "auth0|user-42")
+	}
+}
+
+func TestMemoryStoreEnforcesCapacity(t *testing.T) {
+	st := NewMemoryStoreWithClock(func() time.Time { return testNow })
+	st.maxStates = 2
+	if err := st.SaveState(context.Background(), "k1", []byte("v1"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveState(context.Background(), "k2", []byte("v2"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveState(context.Background(), "k3", []byte("v3"), time.Minute); err != ErrStoreFull {
+		t.Fatalf("got err = %v, want ErrStoreFull", err)
 	}
 }
 
