@@ -60,7 +60,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "${{ steps.ver.outputs.version }}" -m "Release ${{ steps.ver.outputs.version }}"
-          git push origin "${{ steps.ver.outputs.version }}"
+          git tag -a "appliance/${{ steps.ver.outputs.version }}" -m "Release appliance/${{ steps.ver.outputs.version }}"
+          git push origin "${{ steps.ver.outputs.version }}" "appliance/${{ steps.ver.outputs.version }}"
 
       - name: Build release binaries
         run: make release VERSION="${{ steps.ver.outputs.version }}"
